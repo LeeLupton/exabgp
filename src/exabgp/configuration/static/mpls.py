@@ -61,17 +61,35 @@ def route_distinguisher(tokeniser: Any) -> RouteDistinguisher:
     data = tokeniser()
 
     separator = data.find(':')
-    if separator > 0:
-        prefix = data[:separator]
+    if separator <= 0:
+        raise ValueError(
+            f"'{data}' is not a valid route-distinguisher\n"
+            f"  Expected format: ASN:nn or IP:nn (e.g., '65000:100' or '192.0.2.1:100')"
+        )
+
+    prefix = data[:separator]
+    try:
         suffix = int(data[separator + 1 :])
+    except ValueError:
+        raise ValueError(f"'{data}' is not a valid route-distinguisher\n  Suffix must be a number") from None
 
     if '.' in prefix:
-        data_list: list[bytes] = [bytes([0, 1])]
-        data_list.extend([bytes([int(_)]) for _ in prefix.split('.')])
-        data_list.extend([bytes([suffix >> 8]), bytes([suffix & 0xFF])])
-        rtd = b''.join(data_list)
+        try:
+            data_list: list[bytes] = [bytes([0, 1])]
+            data_list.extend([bytes([int(_)]) for _ in prefix.split('.')])
+            data_list.extend([bytes([suffix >> 8]), bytes([suffix & 0xFF])])
+            rtd = b''.join(data_list)
+        # IndexError is not currently reachable from this block (int()/bytes() on a
+        # split octet only ever raise ValueError); kept defensively, matching
+        # RouteDistinguisherValidator._parse in configuration/validator.py, the model
+        # this mirrors, in case a future change to the octet-parsing above introduces one.
+        except (ValueError, IndexError):
+            raise ValueError(f"'{data}' is not a valid route-distinguisher (invalid IPv4 address)") from None
     else:
-        number = int(prefix)
+        try:
+            number = int(prefix)
+        except ValueError:
+            raise ValueError(f"'{data}' is not a valid route-distinguisher (prefix must be ASN or IPv4)") from None
         if number < pow(2, 16) and suffix < pow(2, 32):
             rtd = bytes([0, 0]) + pack('!H', number) + pack('!L', suffix)
         elif number < pow(2, 32) and suffix < pow(2, 16):
@@ -90,34 +108,40 @@ def prefix_sid(tokeniser: Any) -> PrefixSid:  # noqa: C901
     value = tokeniser()
     get_range = False
     consume_extra = False
+
+    if value != '[':
+        raise ValueError(
+            f"'{value}' is not a valid bgp-prefix-sid\n"
+            f'  Format: [ <label-index> ] or [ <label-index>, [ ( <srgb-base>,<srgb-range> ) ] ]'
+        )
+
     try:
-        if value == '[':
-            label_sid = tokeniser()
-            while True:
-                value = tokeniser()
-                if value == '[':
-                    consume_extra = True
-                    continue
-                if value == ',':
-                    continue
-                if value == '(':
-                    while True:
-                        value = tokeniser()
-                        if value == ')':
-                            break
-                        if value == ',':
-                            get_range = True
-                            continue
-                        if get_range:
-                            srange = value
-                            get_range = False
-                        else:
-                            base = value
-                if value == ')':
-                    srgb_data.append((base, srange))
-                    continue
-                if value == ']':
-                    break
+        label_sid = tokeniser()
+        while True:
+            value = tokeniser()
+            if value == '[':
+                consume_extra = True
+                continue
+            if value == ',':
+                continue
+            if value == '(':
+                while True:
+                    value = tokeniser()
+                    if value == ')':
+                        break
+                    if value == ',':
+                        get_range = True
+                        continue
+                    if get_range:
+                        srange = value
+                        get_range = False
+                    else:
+                        base = value
+            if value == ')':
+                srgb_data.append((base, srange))
+                continue
+            if value == ']':
+                break
         if consume_extra:
             tokeniser()
     except Exception as e:
